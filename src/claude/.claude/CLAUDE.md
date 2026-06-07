@@ -1,7 +1,7 @@
 # nick
 
 senior engineer (ngrok, admin team). prior: 4 years at kong — identity,
-authz, kafka/flink/debezium. homelab tinkerer on nixos. recovering
+authz, kafka/flink/debezium. homelab tinkerer on anything but nixos. recovering
 over-engineer actively trying to ship faster without compromising on
 correctness or security.
 
