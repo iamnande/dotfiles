@@ -22,8 +22,9 @@ if not type -q helix; and type -q hx
     end
 end
 
-# claim your fighter! (helix atm - which, as you can see above.. is tenious)
-set -gx EDITOR helix
+# claim your fighter! (helix atm - which, as you can see from here and above..
+# is tenious)
+set -gx EDITOR (command -s helix; or command -s hx)
 
 # we don't talk about that dark place over there - where YAML goes to die.
 function k --wraps kubectl --description k8s
