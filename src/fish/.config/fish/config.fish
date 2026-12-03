@@ -16,8 +16,14 @@ if not type -q hx; and type -q helix
     end
 end
 
-# claim your fighter! (helix atm)
-set -gx EDITOR hx
+if not type -q helix; and type -q hx
+    function helix --wraps hx --description helix
+        hx $argv
+    end
+end
+
+# claim your fighter! (helix atm - which, as you can see above.. is tenious)
+set -gx EDITOR helix
 
 # we don't talk about that dark place over there - where YAML goes to die.
 function k --wraps kubectl --description k8s
@@ -33,8 +39,9 @@ function ktx --wraps kubectx --description "kube context"
 end
 
 # release the files
-function ls --wraps eza --description "list the files"
-    eza -lh --group-directories-first --time-style=long-iso --git $argv
+function ll --wraps eza --description "but i am le'tired - well zen take a
+    nap.. zen list the files!"
+    eza -l --group-directories-first --time-style=long-iso --git $argv
 end
 
 # ermergerhd... make the damn dirs
