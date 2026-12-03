@@ -1,0 +1,10 @@
+[user]
+	name = [bitwarden] senzu agent
+	email = senzu-agent@bitwarden.invalid
+	signingKey = ~/.ssh/.bitwarden.senzu-agent.pub
+
+[gpg "ssh"]
+	allowedSignersFile = ~/.ssh/.bitwarden.senzu-signers
+
+[core]
+	hooksPath = ~/.config/git/hooks/senzu
