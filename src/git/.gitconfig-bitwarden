@@ -1,0 +1,12 @@
+[user]
+	email = nanderson@bitwarden.com
+	signingKey = ~/.ssh/id_ed25519_sk_rk_bitwarden-draper
+
+[gpg "ssh"]
+	allowedSignersFile = ~/.ssh/.bitwarden-signers
+
+[url "bitwarden-vcs:"]
+	insteadOf = git@github.com:
+
+[includeIf "gitdir:~/src/bitwarden/senzu/.git"]
+	path = ~/.gitconfig-bitwarden-senzu

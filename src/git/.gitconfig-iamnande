@@ -1,9 +1,12 @@
 [user]
 	email = nick@morethq.com
-	signingKey = ~/.ssh/id_ed25519_sk_rk_mhq-naomi-ssh
+	signingKey = ~/.ssh/id_ed25519_sk_rk_mhq-naomi
 
 [gpg "ssh"]
 	allowedSignersFile = ~/.ssh/.mhq-signers
+
+[url "mhq-vcs:"]
+	insteadOf = git@github.com:
 
 [includeIf "gitdir:~/src/iamnande/senzu/.git"]
 	path = ~/.gitconfig-iamnande-senzu
