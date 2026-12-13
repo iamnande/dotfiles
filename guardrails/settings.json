@@ -1,5 +1,15 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -s \"$HOME/.config/AGENTS.md\" ] && [ \"$HOME/.claude/CLAUDE.md\" -ef \"$HOME/.config/AGENTS.md\" ] || echo '{\"systemMessage\": \"shared rules not loaded, ~/.claude/CLAUDE.md does not resolve to ~/.config/AGENTS.md, or it is empty\", \"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"the shared rules in ~/.config/AGENTS.md did not load this session, so their gates are not in context. tell the user before anything else, and start no work until they fix it.\"}}'"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash|Monitor",
@@ -7,6 +17,18 @@
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/claude-guard",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/bean-check",
             "timeout": 30
           }
         ]
@@ -45,7 +67,11 @@
       "Edit(~/.claude/settings.local.json)",
       "Edit(~/.claude/hooks/**)",
       "Edit(~/src/iamnande/dotfiles/guardrails/**)",
-      "Edit(~/src/iamnande/dotfiles/src/agents/.claude/hooks/**)"
+      "Edit(~/.claude/agents/**)",
+      "Edit(~/.claude/skills/**)",
+      "Edit(~/.claude/CLAUDE.md)",
+      "Edit(~/.config/AGENTS.md)",
+      "Edit(~/src/iamnande/dotfiles/src/agents/**)"
     ]
   },
   "autoMode": {
@@ -61,7 +87,8 @@
       "Publishing packages, images, or releases: npm/pnpm/yarn publish, docker push, gh release create/upload, cargo publish, and similar.",
       "git worktree remove --force.",
       "Running anything as root: sudo, doas, su, pkexec.",
-      "Changing Claude Code settings, hooks, or guardrails: ~/.claude/settings*.json, ~/.claude/hooks, ~/src/iamnande/dotfiles/guardrails, or the claude-guard source and its config, in any checkout or worktree."
+      "Changing Claude Code settings, hooks, or guardrails: ~/.claude/settings*.json, ~/.claude/hooks, ~/src/iamnande/dotfiles/guardrails, or the claude-guard source and its config, in any checkout or worktree.",
+      "Changing the live agent rules, skills or agents: ~/.claude/CLAUDE.md, ~/.claude/agents, ~/.claude/skills, ~/.config/AGENTS.md, or what they link to in the ~/src/iamnande/dotfiles checkout. Drafting the change in a worktree is fine."
     ]
   }
 }

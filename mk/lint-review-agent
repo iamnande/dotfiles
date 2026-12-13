@@ -1,0 +1,72 @@
+#!/bin/sh
+# review agents only get local read tools (rfc 0003 §2.3).
+#
+# an agent with no tools line gets every tool, and a few other settings hand out
+# tools of their own (skills, mcpServers, hooks, memory). so this only passes
+# what it knows is safe, and anything it can't read fails.
+#
+# the loader may split a header differently than this does, so anything that two
+# readers could see two ways fails too.
+#
+# usage, from the repo root: mk/lint-review-agent <agent file>...
+[ $# -gt 0 ] || {
+	echo "lint: no review agent to lint" >&2
+	exit 2
+}
+
+status=0
+for agent in "$@"; do
+	[ -f "$agent" ] || {
+		echo "lint: $agent: no such review agent" >&2
+		status=1
+		continue
+	}
+
+	file=${agent##*/}
+	LC_ALL=C awk -v agent="$agent" -v file="${file%.*}" '
+		function bad(why) { print "lint: " agent ": " why; failed = 1 }
+
+		NR == 1 { if ($0 != "---") { bad("no frontmatter"); exit } next }
+		$0 == "---" { closed = 1; exit }
+
+		# a loader can end the header at any ---, or see a new line in a \r
+		/---/ { bad("a --- inside the header, which can end it early"); next }
+		/[^ -~\t]/ { bad("a character that is not plain ascii"); next }
+		/^([a-zA-Z]+:)?[ \t]*["\047\[{&!*]/ { bad("a value that opens with yaml syntax, write it plain"); next }
+
+		# a wrapped description is the only value that gets more than one line
+		/^[ \t]/ { if (key != "description") bad("a wrapped " key " line, keep it on one"); next }
+
+		{
+			key = $0
+			sub(/:.*/, "", key)
+			value = substr($0, length(key) + 2)
+		}
+		value !~ /^([ \t]|$)/ { bad("no space after \"" key ":\""); next }
+		key == "name" {
+			# agents are picked by name, so a stray one could pose as another
+			gsub(/^[ \t]+|[ \t]+$/, "", value)
+			if (value != file) bad("its name is \"" value "\", which is not its filename")
+			named = 1
+			next
+		}
+		key == "description" || key == "model" { next }
+		key != "tools" { bad("\"" key "\" is not a setting a review agent can have"); next }
+		{
+			tools = split(value, tool, ",")
+			for (i = 1; i <= tools; i++) {
+				gsub(/^[ \t]+|[ \t]+$/, "", tool[i])
+				if (tool[i] !~ /^(Read|Grep|Glob)$/) bad("\"" tool[i] "\" is more than local reads")
+			}
+			granted = tools
+		}
+
+		END {
+			if (!failed && !closed) bad("the frontmatter never ends")
+			if (!failed && !granted) bad("no tools line, so it gets every tool")
+			if (!failed && !named) bad("no name line")
+			exit failed
+		}
+	' "$agent" >&2 || status=1
+done
+exit "$status"

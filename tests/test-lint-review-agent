@@ -1,0 +1,72 @@
+#!/bin/sh
+# seeds review agents with grants they shouldn't have, and checks the lint
+# catches each one for the right reason.
+#
+# usage, from the repo root: tests/test-lint-review-agent
+dir=$(mktemp -d) || exit 2
+trap 'rm -rf "$dir"' EXIT
+failed=0
+ran=0
+
+# check <what it is> <words the lint should say, or "ok"> <frontmatter lines> [name line]
+check() {
+	ran=$((ran + 1))
+	printf -- '---\n%b---\n\n# body\n\ntools: Bash\n' "${4-name: a-reviewer\n}$3" >"$dir/a-reviewer.md"
+	said=$(mk/lint-review-agent "$dir/a-reviewer.md" 2>&1)
+	code=$?
+	if [ "$2" = ok ]; then
+		[ "$code" -eq 0 ] && return
+	else
+		case $said in *"$2"*) [ "$code" -eq 1 ] && return ;; esac
+	fi
+	echo "FAIL: $1: exit $code, said: $said" >&2
+	failed=1
+}
+
+check "only reads" ok 'tools: Read, Grep, Glob\n'
+check "a wrapped description" ok 'description:\n  tools: Bash\ntools: Read\n'
+check "a write grant" '"Write" is more than local reads' 'tools: Read, Write\n'
+check "a shell grant" '"Bash" is more than local reads' 'tools: Read, Bash\n'
+check "a web grant" '"WebFetch" is more than local reads' 'tools: WebFetch, Read\n'
+check "a grant that starts agents" '"Agent" is more than local reads' 'tools: Read, Agent\n'
+check "a scoped shell grant" 'is more than local reads' 'tools: Read, Bash(ls:*)\n'
+check "a second tools line" '"Bash" is more than local reads' 'tools: Read\ntools: Bash\n'
+check "a tools list over many lines" 'a wrapped tools line' 'tools:\n  - Bash\n'
+check "no tools line" 'no tools line' 'description: hi\n'
+check "an empty tools line" 'is more than local reads' 'tools: \n'
+check "skills" '"skills" is not a setting' 'tools: Read\nskills: deploy\n'
+check "memory" '"memory" is not a setting' 'tools: Read\nmemory: user\n'
+check "mcp servers" '"mcpServers" is not a setting' 'tools: Read\nmcpServers: slack\n'
+check "a header that ends early" 'a --- inside the header' 'description: a --- b\ntools: Read\n'
+check "a hidden line" 'not plain ascii' 'description: hi\rmemory: user\ntools: Read\n'
+check "a key with no space" 'no space after "tools:"' 'tools:Read\n'
+check "a quote left open over the tools" 'opens with yaml syntax' 'description: "hi\ntools: Read\nmodel: opus"\n'
+check "a quote left open on a wrapped line" 'opens with yaml syntax' 'description:\n  "hi\ntools: Read\nmodel: opus"\n'
+check "a quote behind a yaml tag" 'opens with yaml syntax' 'description: !!str "hi\ntools: Read\nmodel: opus"\n'
+check "a name that poses as another" 'which is not its filename' 'tools: Read\n' 'name: senzu-reviewer\n'
+check "no name" 'no name line' 'tools: Read\n' ''
+
+ran=$((ran + 1))
+mk/lint-review-agent "$dir/gone.md" 2>/dev/null && {
+	echo "FAIL: a missing agent passed" >&2
+	failed=1
+}
+
+# a new agent gets linted with nobody listing it
+ran=$((ran + 1))
+mkdir "$dir/agents"
+printf -- '---\nname: new\ntools: Bash\n---\n' >"$dir/agents/new.md"
+said=$(make -s lint-review-agent REVIEW_AGENTS_DIR="$dir/agents" 2>&1) && {
+	echo "FAIL: an unlisted agent passed, said: $said" >&2
+	failed=1
+}
+
+ran=$((ran + 1))
+rm "$dir/agents/new.md"
+make -s lint-review-agent REVIEW_AGENTS_DIR="$dir/agents" 2>/dev/null && {
+	echo "FAIL: an empty agents dir passed" >&2
+	failed=1
+}
+
+[ "$failed" -eq 0 ] && echo "ok, $ran review agent checks"
+exit "$failed"

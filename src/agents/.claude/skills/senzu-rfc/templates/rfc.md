@@ -31,12 +31,14 @@ why this needs deciding.
 ### R1. <a behavior or invariant, not a change>
 
 - <the rule, in MUST / SHOULD / MAY language>
-- check: <test | lint | eval | hook | by hand>: <which, and where it lives>
+- check (<hard | soft | audit>): <test, lint, eval, hook or by hand, and where it
+  lives>
 
 ## 3. security considerations
 
 required. what this protects, what it doesn't, and what fails if a rule is
-broken. a threat model when the work touches auth, secrets or trust.
+broken. a threat model, unless the owner skipped the security review: each trust
+boundary, what can go wrong there, and what we do about it.
 
 ## 4. operational considerations
 
@@ -44,6 +46,10 @@ verify:
 
 - each check above
 - <the repo's lint and test commands>
+
+live checks:
+
+- <what proves each change where it runs>
 
 rollback:
 

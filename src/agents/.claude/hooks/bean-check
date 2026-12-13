@@ -1,0 +1,41 @@
+#!/bin/sh
+# bean-check: PostToolUse hook for Write and Edit.
+#
+# after a write under the beans dir it runs `senzu check`, and on a failure it
+# exits 2, the one code that hands stderr back to the agent (rfc 0002 §2.2). a
+# write anywhere else stays quiet. it can't see shell writes, so a bean changed
+# with jq or sed goes unchecked here.
+#
+# the beans dir comes from `senzu config`, so it follows the same flag, env and
+# config layers senzu does. with no senzu or an unreadable config it exits 1: the
+# owner sees the beans went unchecked, and the agent isn't told its bean is bad.
+# the same goes for a write whose path it can't read.
+
+path=$(jq -r '.tool_input.file_path // empty')
+beans=$(senzu config --json 2>/dev/null | jq -r '.[] | select(.key == "beans") | .value // empty')
+
+# both sides resolved, so a trailing slash, a symlink or a .. still matches. no -m,
+# which macs lack, and the file is there since the write already happened
+path=$(realpath -- "$path" 2>/dev/null)
+beans=$(realpath -- "$beans" 2>/dev/null)
+
+[ -n "$beans" ] || {
+  echo "bean-check: no beans dir from senzu config, beans unchecked" >&2
+  exit 1
+}
+[ -n "$path" ] || {
+  echo "bean-check: can't read which file was written, beans unchecked" >&2
+  exit 1
+}
+
+# the slash keeps a sibling like beans-old/ out
+case $path in
+  "$beans"/*) ;;
+  *) exit 0 ;;
+esac
+
+# captured, so a passing check stays quiet
+out=$(senzu check 2>&1) || {
+  printf '%s\n' "$out" >&2
+  exit 2
+}

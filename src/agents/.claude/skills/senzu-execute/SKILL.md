@@ -1,47 +1,88 @@
 ---
 name: senzu-execute
-description: senzu phase 2. implements the rfc's stack one reviewed, commit-sized diff at a time. the user commits.
+description:
+  senzu phase 2. implements the rfc's stack one green, commit-sized diff at a
+  time. the owner commits each one.
 argument-hint: "[<slug>]"
 disable-model-invocation: true
 ---
 
 # execute
 
-small iterations. one logical change per diff, and the user commits each one before the next.
-
-## rules
-
-- commits, pushes, PRs, merges and branch deletes are the user's. make one commit-sized change, leave it unstaged, say in a few lines what changed and why and which files go in which commit, then stop.
-- draft each outward action (comment, post, close) and wait for explicit approval. after an approved action succeeds, report it and propose the next one.
-- beans, worktrees and other reversible non-git steps: do them, then say so.
-- never post to github, linear, or slack without sign-off on the exact text.
-- surface blockers at once. don't work around them.
-- phase too big for one session: at a clean checkpoint, update the state file and hand off to the same skill.
-- the state file is json. after each write, `senzu check` prints `ok`.
+build the stack in small steps, one idea per diff.
 
 ## start
 
-on a resumed bean, the first reply is a recap, one line each: the goal, where we are, what is next and why. never assume the user remembers the plan.
+1. read the bean with `senzu show <slug>`. its file is `.path` in
+   `senzu show <slug> --json`.
+2. read the rfc. it's the attachment of kind `rfc`, or the rfc PR named in
+   `decisions`.
+3. read the draft `stack`, which holds the commit layout and the pr stack. the
+   next step is its first commit that hasn't landed.
+4. work in the worktrees in `repos`, one branch per PR. a PR that the stack
+   bases on another branches from that one.
 
-state: the bean `<slug>`. read it with `senzu show <slug>`; its file is `.path` in `senzu show <slug> --json`. slug from the argument, else the issue id or slug in the current branch name (ignore case), else ask. the rfc is the `path` of the `rfc` attachment in `senzu show <slug> --json`, or the rfc PR named in `decisions`. the commit layout and pr stack are the draft `stack`. work in the worktrees in state `repos`.
+## steps
 
-## work
+- each step `MUST` be the stack's next commit. a step that doesn't fit is a
+  stack change, made with the owner (0002 §2.4.3).
+- the next diff `MUST NOT` start until the owner has committed the last (0001
+  §2.2).
+- in a state repo, the agent `MUST` commit the step once, at the green diff, on
+  the owner's go (0002 §2.7).
 
-- follow the stack: each step is its next commit, in its pr, steel thread first. one branch per pr, each based on the one below when the stack says so. a step that doesn't fit is a stack change, made with the user.
-- commit messages are the user's. suggest one only when asked: `type(scope): subject [<ISSUE>]` with the issue id from state. beans stay uncommitted.
-- run the rfc's verify (lint and the targeted tests at least) before each diff is handed over. don't defer correctness checks to the deploy.
-- every new test names its red line: the one-line change to the implementation that turns it red. put it in the bean's `log` entry, not the commit. if you can't name one, the test is decoration: delete it or make it assert something.
-- for tests that guard a bug fix or a contract, apply the named change once, confirm the test goes red, then revert. don't commit the mutation.
+## checks
 
-exit: all verification passes; every new test has a named red line; no open blockers.
+- before it's handed over, each diff `MUST` pass the repo's lint, the tests and
+  evals it touches, and the checks the stack names for its commit (0002 §2.4.3).
+- edits `MUST` go through the repo's formatter, where it has one (0002 §2.4.3).
+- each new test `MUST` name its red line in the bean's `log`. a test with no red
+  line `MUST` be deleted or made to assert something (0002 §2.4.3).
+- a test that guards a fix or a contract `MUST` be seen red once. apply the red
+  line, watch it fail, and revert it (0002 §2.4.3).
+
+the red line is the one-line change to the code that turns the test red. it goes
+in the log with the test's name and the failure it showed, not in the commit.
+
+## handover
+
+each step ends with a handover, then stops.
+
+- the handover `MUST` list each command that ran and its result (0002 §2.4.3).
+
+```markdown
+**<the step's name>**
+
+- changed: <what and why, and which files>
+- ran: <each command, and its result>
+- red lines: <each new test and its red line, or none and why>
+- next: <the next step in the stack>
+```
+
+## commit message
+
+- a commit message `MUST` be drafted only when the owner asks for one (0002
+  §2.4.3).
+
+that draft is the seam `execute.commit-message`. the default is
+`type(scope): subject`, with `[<ISSUE>]` on the end when the bean has an issue.
+
+## exit
+
+every commit in the stack has landed, or left the stack with the owner's ok. all
+checks pass, every new test has its red line in the log, and nothing blocks.
 
 ## handoff
 
-update the state file (phase, next, decisions, one `log` entry with the steps done, their commits once the user lands them, and their red lines), then:
+the log entry holds the steps done, their commits and their red lines.
 
+```markdown
 **phase complete: execute**
-- <2-4 terse bullets>
+
+- built: <what landed, by PR>
+- checks: <lint, tests and evals, with results>
+- stack changes: <each one, or none>
+- left open: <each item, or none>
 
 **next: /senzu-refine** (<one line>). run `/clear` first.
-
-if state has `thread` and `senzu config` sets `thread_channel`, also draft a one-line reply for that thread: `<phase> done: <outcome>. next: <phase>`, PR links inline. post it only when the user says post.
+```

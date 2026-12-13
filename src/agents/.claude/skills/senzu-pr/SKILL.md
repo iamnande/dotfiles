@@ -1,65 +1,99 @@
 ---
 name: senzu-pr
-description: senzu phase 4. hands over a facts outline and submission preview for each PR the user opens, replies to and resolves threads, hands over ready.
+description:
+  senzu phase 4. hands over a facts outline and a submission preview for each
+  PR, answers review threads and failing ci, and gets each PR ready to merge.
+  the owner opens it and posts.
 argument-hint: "[<slug>]"
 disable-model-invocation: true
 ---
 
 # pr
 
-one PR per branch, steel thread first, then state `repos` order. a stacked PR's base is the branch below it.
-
-## rules
-
-- commits, pushes, PRs, merges and branch deletes are the user's. make one commit-sized change, leave it unstaged, say in a few lines what changed and why and which files go in which commit, then stop.
-- draft each outward action (comment, post, close) and wait for explicit approval. after an approved action succeeds, report it and propose the next one.
-- beans, worktrees and other reversible non-git steps: do them, then say so.
-- never post to github, linear, or slack without sign-off on the exact text.
-- surface blockers at once. don't work around them.
-- phase too big for one session: at a clean checkpoint, update the state file and hand off to the same skill.
-- the state file is json. after each write, `senzu check` prints `ok`.
+get each PR in front of a reviewer, and then through review.
 
 ## start
 
-on a resumed bean, the first reply is a recap, one line each: the goal, where we are, what is next and why. never assume the user remembers the plan.
+1. read the bean with `senzu show <slug>`. its file is `.path` in
+   `senzu show <slug> --json`.
+2. pick up each PR in `prs` where its last log entry left it. the draft `stack`
+   gives the order and each PR's base. a PR that builds on another has that
+   one's branch as its base.
 
-state: the bean `<slug>`. read it with `senzu show <slug>`; its file is `.path` in `senzu show <slug> --json`. slug from the argument, else the issue id or slug in the current branch name (ignore case), else ask. PRs already in state `prs`: pick up at their current step.
+## outline
 
-## 1. draft
+- pr `MUST NOT` start the outline until lint, the tests and `senzu check` pass
+  on the branch tip, and refine or its delta has passed (0002 §2.4.5).
+- the agent `MUST` hand over a facts outline with no prose: what changed, why,
+  the tests and their red lines, and links. the owner writes the title and body
+  (0002 §2.4.5).
+- a PR `MUST NOT` close its issue. the outline gives the issue id with no
+  closing keyword, and rollout closes it (0002 §2.4.5).
 
-- before the outline: lint and the repo's tests pass on the branch tip, and refine has exited (or its delta passed). red: stop and report.
-- hand the user a facts outline for the title and body: what changed, why (per the bean), tests run with their red lines, links. no prose: the user writes the title and body.
-- reference the issue id, never `Closes` (the issue closes in /senzu-rollout).
-- don't hard-wrap prose. GitHub renders raw newlines as line breaks.
-- suggest screenshots where they help: terminal output, UI state, infra confirmation.
-- then one submission preview per PR: repo, branch, base, draft, title, body. the user pushes and opens it; hand them the command, with the body in a file and never inlined: `gh pr create --draft --base <base> --title "$(cat <title-file>)" --body-file <body-file>`.
-- record the PR in state `prs` once it's up.
+the outline is the seam `pr.compose`, and the rule above is its default. suggest
+a screenshot where one helps, like terminal output or a ui change.
 
-## 2. review
+- a tool that fills the seam runs in place of the default, and `MUST` still give
+  the facts the outline needs (0002 §2.3, 0003 §2.6).
 
-- if the branch has a non-trivial delta since refine exited, run `/senzu-refine delta` first. no delta, no pass.
-- a bot reviewer (like copilot) only when the user asks for one on this repo. draft the request; never add it by default.
-- no background monitors or poll loops for reviews or CI (token cost). check status when the user asks, then report what's pending.
+## preview
 
-## 3. respond
+- each PR `MUST` get a submission preview before it's opened, and the owner
+  opens it (0001 §2.2).
 
-- per unresolved thread and failing check: fix it (one diff per logical change, the user commits it), or draft a reply saying why not.
-- show all reply drafts together. after approval, post them and resolve the addressed threads (`gh api graphql`: `reviewThreads` to list, `resolveReviewThread` to resolve).
-- real bugs found go in the facts outline for the body. no review narrative.
+```markdown
+**<repo>: <branch> into <base>**
 
-## 4. ready
+- opens as: draft
+- title: <the owner's>
+- body: <path to the owner's body file>
+- issue: <id, with no closing keyword, or none>
+- gate: <lint, tests, senzu check and refine, with results>
+```
 
-when threads are resolved and CI is green: run `/senzu-refine delta` again if commits landed since the last pass, hand over outline changes if the body needs them, then hand the user `gh pr ready <n>`.
+hand over the push command, then how to open it. that's the forge's cli where
+the owner is logged in, with the body passed as a file, else the link to the
+forge's new PR page. don't wrap lines in the body, since a forge shows each
+newline as a break. once it's up, add its url to `prs`.
 
-exit: every PR ready for review; no unresolved threads; CI green.
+## review
+
+- the agent `MUST NOT` poll review or ci status. it checks when the owner asks,
+  then reports what's pending (0002 §2.4.5).
+- each review thread or failing ci job `MUST` get a fix, as one diff the owner
+  commits, or a drafted reply that says why not (0002 §2.4.5).
+- replies `MUST` go to the owner together, and post only on their word (0002
+  §2.4.5).
+- real bugs found in review `MUST` go in the outline, with no review narrative
+  (0002 §2.4.5).
+
+with no forge login on this machine, read a public repo's PRs, comments and ci
+through the forge's api without one, and hand the replies over for the owner to
+post. that view can't tell which threads are resolved, and it can't see a
+private repo, so ask the owner for those.
+
+## ready
+
+- commits added since refine exited `MUST` get a delta refine before the PR goes
+  ready, unless they're a pure rebase or trivial (0002 §2.4.4).
+
+when every thread has its fix or reply and ci is green, hand over any change the
+body needs. the owner marks the PR ready.
+
+## exit
+
+every PR in the stack is ready for review, with no thread left open and ci
+green.
 
 ## handoff
 
-update the state file (phase, next, prs, one `log` entry), then:
-
+```markdown
 **phase complete: pr**
-- <2-4 terse bullets>
+
+- prs: <each url, its base, and its state>
+- threads: <how many were fixed, how many got a reply>
+- found in review: <each real bug, or none>
+- delta refine: <the result, or not needed and why>
 
 **next: /senzu-rollout** (<one line>). run `/clear` first.
-
-if state has `thread` and `senzu config` sets `thread_channel`, also draft a one-line reply for that thread: `<phase> done: <outcome>. next: <phase>`, PR links inline. post it only when the user says post.
+```
