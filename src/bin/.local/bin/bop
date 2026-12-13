@@ -6,6 +6,8 @@ set -euo pipefail
 # xm6, where are you? oh xm6, i hope i find you..
 # toggles on whether a paired homie is connected, not on power - bluez turns the
 # juice on at boot, so a power check just turned it right back off.
+# bop ears or bop hands kicks just that homie (disconnect, then connect), and
+# leaves the rest and the juice be.
 
 # binds don't get a terminal - so shout through a notification as well
 say() {
@@ -30,9 +32,38 @@ systemctl is-active --quiet bluetooth || fail "bluetooth is down. sudo systemctl
 mapfile -t homies < <(btctl devices Paired | awk '/^Device/ {print $2}')
 [ "${#homies[@]}" -gt 0 ] || fail "no paired homies. pair one first"
 
+# short names go by the kind of thing bluez says it is, not its name
+if [ $# -gt 0 ]; then
+	case "$1" in
+	ears) icon=audio- ;;
+	hands) icon=input-gaming ;;
+	*) fail "who's $1? try ears or hands" ;;
+	esac
+
+	kicked=
+	for homie in "${homies[@]}"; do
+		info=$(btctl info "$homie")
+		if grep "Icon: $icon" <<<"$info" >/dev/null; then
+			kicked=$homie
+			break
+		fi
+	done
+	[ -n "$kicked" ] || fail "no $1 paired. pair one first"
+
+	if grep 'Connected: yes' <<<"$info" >/dev/null; then
+		name=$(sed -n 's/^\tName: //p' <<<"$info")
+		btctl disconnect "$kicked" >/dev/null || fail "could not disconnect ${name:-$kicked}"
+	fi
+
+	# now it's the only homie the rest of bop goes and gets
+	homies=("$kicked")
+fi
+
 # anyone home? then say bye and cut the juice
+# a kick skips this - a homie can reconnect itself before we look, and that's no
+# reason to cut everybody's juice.
 for homie in "${homies[@]}"; do
-	if btctl info "$homie" | grep 'Connected: yes' >/dev/null; then
+	if [ $# -eq 0 ] && btctl info "$homie" | grep 'Connected: yes' >/dev/null; then
 		for h in "${homies[@]}"; do
 			btctl disconnect "$h" >/dev/null || true
 		done
