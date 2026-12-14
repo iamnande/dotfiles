@@ -4,5 +4,11 @@
       "path": "~/src/iamnande/senzu",
       "agent_paths": ["beans/", "memory/", "references/", "weeks/", "docs/"]
     }
-  ]
+  ],
+  "forge": {
+    "dir": "~/src/iamnande/forge",
+    "config": "~/.config/forgejo/agent.gitconfig",
+    "hooks": "~/.claude/hooks/forge",
+    "email": "senzu-agent@mhq.invalid"
+  }
 }

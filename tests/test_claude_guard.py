@@ -7,12 +7,14 @@ or touches a real repo, and nothing ever commits.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "agents", ".claude", "hooks", "claude-guard")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+GUARD = os.path.join(ROOT, "src", "agents", ".claude", "hooks", "claude-guard")
 AGENT_PATHS = ["beans/", "memory/", "references/"]
 OVERRIDE = "0002 §2.7 overrides"
 ENV = "GIT_DIR-style env"
@@ -21,6 +23,9 @@ REWRITE = "writes history in a state repo"
 BROKEN = "claude-guard.json is broken"
 REFORM = "fix it and retry"
 MAKES = "makes commits"
+PUSHES = "pushes are the user's"
+FORGE = "https://forge.invalid/"
+AGENT = "agent@x.invalid"
 
 
 class Guard(unittest.TestCase):
@@ -45,6 +50,16 @@ class Guard(unittest.TestCase):
         cls.git(cls.code, "config", "alias.up", "pull --rebase --autostash")
         cls.config_path = os.path.join(cls.home, ".claude", "hooks", "claude-guard.json")
         os.makedirs(os.path.dirname(cls.config_path))
+        # the owner is who commits, unless a clone loads the machine's forge config
+        for key, value in (("user.name", "owner"), ("user.email", "owner@x.invalid")):
+            cls.git(cls.home, "config", "--global", key, value)
+        cls.forge_gitconfig = os.path.join(cls.home, "forge.gitconfig")
+        os.makedirs(os.path.join(cls.home, "hooks"))
+        for hook in ("pre-commit", "pre-push"):
+            path = os.path.join(cls.home, "hooks", hook)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(path, 0o755)
 
     @classmethod
     def tearDownClass(cls):
@@ -55,6 +70,7 @@ class Guard(unittest.TestCase):
         subprocess.run(["git", "-C", repo, *args], env=cls.env, check=True, capture_output=True)
 
     def setUp(self):
+        self.path = GUARD
         self.config({"state_repos": [{"path": "~/src/state", "agent_paths": AGENT_PATHS}]})
 
     def config(self, data):
@@ -70,7 +86,7 @@ class Guard(unittest.TestCase):
 
     def guard(self, cmd, cwd=None, env=None):
         hook_input = json.dumps({"tool_input": {"command": cmd}, "cwd": cwd or self.state})
-        return subprocess.run([GUARD], input=hook_input, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=30)
+        return subprocess.run([self.path], input=hook_input, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=30)
 
     def allowed(self, cmd, cwd=None, env=None):
         p = self.guard(cmd, cwd, env)
@@ -437,6 +453,315 @@ class Guard(unittest.TestCase):
         open(path, "w").close()
         self.addCleanup(os.remove, path)
         self.allowed("git commit -m x -- beans/a.json")
+
+    # the private forge: an agent's own clones, where every remote is the forge
+
+    def forge_config(self, url=FORGE, **changes):
+        """claude-guard.json, and the gitconfig on the machine that it names."""
+        self.config({"state_repos": [{"path": "~/src/state", "agent_paths": AGENT_PATHS}],
+                     "forge": {"dir": "~/src/forge", "config": "~/forge.gitconfig", "hooks": "~/hooks", "email": AGENT, **changes}})
+        with open(self.forge_gitconfig, "w") as f:
+            f.write(f"[user]\n\tname = agent\n\temail = {AGENT}\n[core]\n\thooksPath = ~/hooks\n[forge]\n\turl = {url}\n")
+
+    def forge(self, name, **remotes):
+        """a clone under the forge dir with these remotes, and a commit by the agent."""
+        self.forge_config()
+        repo = os.path.join(self.home, "src", "forge", name)
+        os.makedirs(repo)
+        self.addCleanup(shutil.rmtree, repo)
+        self.git(repo, "init", "-q")
+        self.git(repo, "config", "include.path", "~/forge.gitconfig")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+        for remote, url in remotes.items():
+            self.git(repo, "remote", "add", remote, url)
+        return repo
+
+    def test_forge_work(self):
+        repo = self.forge("ok", origin=FORGE + "me/ok.git")
+        for cmd in ("git add . && git commit -m x", "git commit --amend -m no-verify", "git commit -am '- now'", "git rebase main",
+                    "git rebase --continue", "git push", "git push -u origin x", "git push --force-with-lease origin HEAD:x",
+                    "git fetch -q origin && git rebase origin/main && git push -f", "git push 2>&1 | tail -3"):
+            with self.subTest(cmd=cmd):
+                self.allowed(cmd, cwd=repo)
+
+    def test_forge_work_from_another_dir(self):
+        repo = self.forge("far", origin=FORGE + "me/x.git")
+        for cmd in (f"cd {repo} && git commit -m x && git push", f"git -C {repo} push", f"cd {repo} && \\\n  git add -A &&\n  git push",
+                    "cd ~/src/forge/far && git push"):
+            with self.subTest(cmd=cmd):
+                self.allowed(cmd, cwd=self.state)
+
+    def test_forge_message_can_say_anything(self):
+        repo = self.forge("said", origin=FORGE + "me/x.git")
+        for msg in ("'costs $5; `git push origin :x`'", "'why\n\ngit push origin main\n'", "--no-verify", '"{a,b} HOME= .git/config | && #"'):
+            with self.subTest(msg=msg):
+                self.allowed(f"git commit -m {msg}", cwd=repo)
+
+    def test_forge_takes_only_a_plain_line(self):
+        # each of these could run a push or a commit somewhere the guard didn't look
+        repo = self.forge("plain", origin=FORGE + "me/x.git")
+        for cmd in ("git push; true", "(git push)", "{ git push; }", "for r in a b; do git push; done", "if true; then git push; fi",
+                    "git push &", "git push || true", "git push\ngit status", "git push origin $B", "git push origin {:x,:y}",
+                    "git push origin ?x", 'git push origin "$(echo :x)"', "git push origin `echo :x`", "git push origin \\:x", "git push # x",
+                    "git push > ../x", "cd .. | true && git push", 'git commit -m "$X"', "git commit -m 'x", "git push | tee x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.guard(cmd, cwd=repo).returncode, 2)
+
+    def test_forge_line_holds_only_cd_and_git(self):
+        repo = self.forge("only", origin=FORGE + "me/x.git")
+        for cmd in ("npm install && git commit -am x", "cat x >> .git/config && git push", "HOME=/tmp/h git push", "A+=x git push",
+                    "env -u HOME git commit -m x", "unset HOME && git push", "export HOME=/tmp/h && git commit -m x", "eval 'git push'",
+                    "bash -c 'git push'", "echo :x | xargs git push origin", "git config core.hooksPath x && git commit -m x",
+                    "git remote -v set-url origin x && git push", "git checkout x && git commit --amend --no-edit", "git lfs push origin",
+                    "git merge other", "git cherry-pick x", "git am x", "git commit-tree x", "git fast-import", "git filter-branch"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.guard(cmd, cwd=repo).returncode, 2)
+
+    def test_forge_line_takes_known_flags(self):
+        repo = self.forge("flags", origin=FORGE + "me/x.git")
+        for cmd in ("git commit -n -m x", "git commit --no-veri -m x", "git commit -m -- --no-verify", "git commit --author='x <x@x>' -m x",
+                    "git commit -C HEAD", "git commit -Sx -m x", "git commit --g=x -m x", "git rebase -x ls main", "git rebase -m -x ls main",
+                    "git rebase -mx ls main", "git rebase -i main", "git rebase --no-verify main", "git push -d origin x", "git push --mirror",
+                    "git push --prune origin x", "git push --no-verify", "git push --repo=x", "git add . && git log --output=x && git push"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "isn't a flag the guard knows", cwd=repo)
+        for cmd in ("git -c user.name=x commit -m x", "git --git-dir=x push", "git --bare push"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "go on a line", cwd=repo)
+
+    def test_forge_dir_is_spelled_out(self):
+        repo = self.forge("dir", origin=FORGE + "me/x.git")
+        os.symlink(self.code, os.path.join(repo, "link"))
+        for cmd in (f"git -C {repo}/link/.. push", "cd sub && git push", f"cd '{repo}' && git push", "cd - && git push", "cd && git push"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "one absolute path", cwd=repo)
+        for cmd in (f"cd {repo}/link && git push", f"cd {self.code} && git push", f"git -C {self.code} push", f"cd {repo} && git -C {self.code} push"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "isn't in a clone", cwd=repo)
+
+    def test_forge_push_goes_to_a_remote(self):
+        repo = self.forge("to", origin=FORGE + "me/x.git")
+        for cmd in ("git push git@github.com:me/x.git main", "git push https://github.com/me/x", f"git push {self.code} main", "git fetch ext::x && git push"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "name one of the clone's remotes", cwd=repo)
+
+    def test_forge_branch_delete(self):
+        repo = self.forge("delete", origin=FORGE + "me/x.git")
+        for cmd in ("git push origin :x", "git push origin +:x", "git push origin main ':x'", "git push origin -- :x"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "deleting a branch", cwd=repo)
+        self.blocked("git branch -D x", "deleting a branch", cwd=repo)
+
+    def test_forge_clone_with_any_other_remote(self):
+        for i, url in enumerate(("git@github.com:me/x.git", "https://forge.invalid.example.com/x", "https://forge.invalid:8443/x", FORGE + "../x")):
+            with self.subTest(url=url):
+                repo = self.forge(f"mixed{i}", origin=FORGE + "me/x.git", other=url)
+                for cmd in ("git push", "git push origin main", "git commit -m x", "git rebase main"):
+                    self.blocked(cmd, "every remote has to be on", cwd=repo)
+
+    def test_forge_dir_with_no_remote(self):
+        self.blocked("git commit -m x", "every remote has to be on", cwd=self.forge("bare"))
+
+    def test_forge_remote_outside_the_forge_dir(self):
+        self.forge_config()
+        self.git(self.code, "remote", "add", "origin", FORGE + "me/x.git")
+        self.addCleanup(self.git, self.code, "remote", "remove", "origin")
+        self.blocked("git push", PUSHES, cwd=self.code)
+        self.blocked("git commit -m x", OUTSIDE, cwd=self.code)
+
+    def test_forge_clone_sets_only_plain_keys(self):
+        for i, (key, value) in enumerate((("remote.origin.pushurl", FORGE + "me/y.git"), ("url.x:.pushInsteadOf", FORGE), ("remote.pushDefault", "origin"),
+                                          ("branch.main.pushRemote", "origin"), ("remote.origin.mirror", "true"), ("remote.origin.push", ":x"),
+                                          ("remote.origin.proxy", "http://x"), ("remote.origin.vcs", "x"), (f"http.{FORGE}.proxy", "http://x"),
+                                          ("push.recurseSubmodules", "on-demand"), ("submodule.recurse", "true"), ("core.hooksPath", "/dev/null"),
+                                          ("core.worktree", "/tmp"), ("user.email", AGENT), ("include.path", "x"), ("core.fsmonitor", "x"))):
+            with self.subTest(key=key):
+                repo = self.forge(f"keys{i}", origin=FORGE + "me/x.git")
+                self.git(repo, "config", key, value)
+                for cmd in ("git push", "git commit -m x"):
+                    self.assertEqual(self.guard(cmd, cwd=repo).returncode, 2, cmd)
+
+    def test_forge_clone_loads_the_one_config(self):
+        repo = self.forge("loads", origin=FORGE + "me/x.git")
+        self.git(repo, "config", "--add", "include.path", "~/other.gitconfig")
+        self.blocked("git push", "and nothing else", cwd=repo)
+        self.git(repo, "config", "--unset-all", "include.path")
+        self.blocked("git commit -m x", "has to include", cwd=repo)
+
+    def test_forge_with_no_config_on_the_machine(self):
+        repo = self.forge("none", origin=FORGE + "me/x.git")
+        os.remove(self.forge_gitconfig)
+        for cmd in ("git push", "git commit -m x"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "has to set forge.url", cwd=repo)
+
+    def test_forge_branch_set_to_another_place(self):
+        repo = self.forge("branch", origin=FORGE + "me/x.git")
+        self.git(repo, "config", "branch.main.remote", "origin")
+        self.allowed("git push", cwd=repo)
+        self.git(repo, "config", "branch.main.remote", "git@github.com:me/x.git")
+        self.blocked("git push", "isn't one of its remotes", cwd=repo)
+
+    def test_forge_rewrite_in_the_global_config(self):
+        repo = self.forge("rewrite", origin=FORGE + "me/x.git")
+        self.git(self.home, "config", "--global", "url.git@github.com:.pushInsteadOf", FORGE)
+        self.addCleanup(self.git, self.home, "config", "--global", "--unset", "url.git@github.com:.pushInsteadOf")
+        self.blocked("git push", "every remote has to be on", cwd=repo)
+
+    def test_forge_commit_with_no_scan(self):
+        # the hook can be gone, or the global config can point somewhere else
+        repo = self.forge("scan", origin=FORGE + "me/x.git")
+        for hooks in ("~/other", "~/src"):
+            with self.subTest(hooks=hooks):
+                self.forge_config(hooks=hooks)
+                self.blocked("git commit -m x", "nothing scans the commit", cwd=repo)
+        self.forge_config()
+        for hook in ("pre-commit", "pre-push"):
+            path = os.path.join(self.home, "hooks", hook)
+            os.chmod(path, 0o644)
+            with self.subTest(hook=hook):
+                self.blocked("git commit -m x", "nothing scans the commit", cwd=repo)
+            os.chmod(path, 0o755)
+
+    def test_forge_commit_under_another_name(self):
+        repo = self.forge("name", origin=FORGE + "me/x.git")
+        self.git(self.home, "config", "--global", "author.email", "owner@x.invalid")
+        self.addCleanup(self.git, self.home, "config", "--global", "--unset", "author.email")
+        self.blocked("git commit -m x", f"wouldn't be by {AGENT}", cwd=repo)
+
+    def test_forge_env_the_session_inherited(self):
+        repo = self.forge("env", origin=FORGE + "me/x.git")
+        for env in ({"GIT_DIR": ".git"}, {"GIT_CONFIG_COUNT": "0"}):
+            with self.subTest(env=env):
+                self.blocked("git push", "sets git env", cwd=repo, env=env)
+
+    def test_forge_amend(self):
+        repo = self.forge("amend", origin=FORGE + "me/x.git")
+        self.allowed("git commit --amend --no-edit", cwd=repo)
+        self.blocked("git rebase main && git commit --amend --no-edit", "only the agent's own commit", cwd=repo)
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "x", "--author=owner <owner@x.invalid>")
+        self.blocked("git commit --amend --no-edit", "only the agent's own commit", cwd=repo)
+
+    def test_forge_refusal_says_if_a_retry_helps(self):
+        repo = self.forge("retry", origin=FORGE + "me/x.git")
+        self.blocked("git push; true", "fix it and retry", cwd=repo)
+        self.blocked("git push; true", "don't retry it another way", cwd=self.code)
+
+    def test_forge_config_broken(self):
+        repo = self.forge("broken", origin=FORGE + "me/x.git")
+        for changes in ({"dir": "src/forge"}, {"dir": None}, {"url": "https://forge.invalid"}, {"url": "git@github.com:"}, {"config": "x"}, {"config": None},
+                        {"hooks": "hooks"}, {"email": None}):
+            with self.subTest(changes=changes):
+                self.forge_config(**changes)
+                self.blocked("git push", "the forge check failed too", cwd=repo)
+        for forge in (None, "x"):
+            with self.subTest(forge=forge):
+                self.config({"state_repos": [], "forge": forge})
+                self.assertEqual(self.guard("git push", cwd=repo).returncode, 2)
+
+    # a push outside the forge, in words the parser reads wrong
+
+    def test_push_the_parser_misses(self):
+        self.forge_config()
+        for cmd in ("git fetch && \\\ngit push origin main", "true;>log git push origin main", "A+=x git push origin main", "{ git push; }",
+                    "if true; then git push; fi", "for r in a; do git push; done", "! git push", "# it's\ngit push origin main\n# it's",
+                    "echo '<<EOF'\ngit push\nEOF", "{ git -C . --no-pager \\\n push; }", "{ git -c a=b push; }"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, PUSHES, cwd=self.code)
+
+    def test_push_as_a_plain_word(self):
+        for cmd in ("git stash push", "git log --grep push", "grep -rn 'git push' .", "git commit -m 'no git push here' -- beans/a.json"):
+            with self.subTest(cmd=cmd):
+                self.allowed(cmd, cwd=self.code if "commit" not in cmd else self.state)
+
+    # the checkout the guard runs from, which the live hooks, settings and rules link into
+
+    def live(self):
+        live = os.path.join(self.home, "src", "live")
+        os.makedirs(live)
+        self.addCleanup(shutil.rmtree, live)
+        self.git(live, "init", "-q")
+        shutil.copy(GUARD, live)
+        link = os.path.join(self.home, ".claude", "hooks", "claude-guard")
+        os.symlink(os.path.join(live, "claude-guard"), link)
+        self.addCleanup(os.remove, link)
+        self.path = link
+        return live
+
+    def test_live_checkout(self):
+        live = self.live()
+        for cmd in (f"git pull --ff-only {FORGE}me/x.git x", "git checkout FETCH_HEAD -- src", "git merge --ff-only x",
+                    "git restore --source=x .", "git switch x", "git stash pop", "git apply --stat --apply x.patch", "git bisect reset x"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "which the live hooks", cwd=live)
+        for cmd in (f"cd {live} && git checkout x", f"git -C {live} checkout x", f"git --git-dir={live}/.git --work-tree={live} checkout x",
+                    f"git --git-dir={live}/.git --work-tree={live} checkout -b x"):
+            with self.subTest(cmd=cmd):
+                self.blocked(cmd, "which the live hooks", cwd=self.code)
+        self.blocked(f"GIT_DIR={live}/.git GIT_WORK_TREE={live} git checkout x", "git env", cwd=self.code)
+
+    def test_live_checkout_still_takes_other_work(self):
+        live = self.live()
+        for cmd in ("git status", "git fetch", "git diff", "git stash list", "git add .", f"cd {self.code}\ngit checkout x", "git clone x y && cd y && git checkout x"):
+            with self.subTest(cmd=cmd):
+                self.allowed(cmd, cwd=live)
+        self.allowed("source .venv/bin/activate && git checkout x", cwd=self.code)
+
+
+class Wired(unittest.TestCase):
+    """how guardrails/settings.json runs the guard, and the denies behind it."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "guardrails", "settings.json")) as f:
+            self.settings = json.load(f)
+        self.deny = self.settings["permissions"]["deny"]
+
+    def run_hook(self, body, path="/usr/bin:/bin"):
+        """what claude code gets from the hook, with this text as the guard, or none."""
+        hook = self.settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        with tempfile.TemporaryDirectory() as home:
+            if body:
+                guard = os.path.join(home, ".claude", "hooks", "claude-guard")
+                os.makedirs(os.path.dirname(guard))
+                with open(guard, "w") as f:
+                    f.write(body)
+                os.chmod(guard, 0o755)
+            data = json.dumps({"tool_input": {"command": "git reset --hard x"}, "cwd": home})
+            return subprocess.run(["sh", "-c", hook], input=data, env={"HOME": home, "PATH": path}, capture_output=True, text=True).returncode
+
+    def test_a_guard_that_cant_run_blocks(self):
+        # claude code only stops on exit 2. a missing file gives 127, a crash gives 1
+        for body, code in ((None, 2), ("#!/bin/sh\nexit 1\n", 2), ("#!/bin/sh\nexit 2\n", 2), ("#!/bin/sh\nexit 0\n", 0)):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_hook(body), code)
+
+    def test_a_guard_that_takes_too_long_blocks(self):
+        with open(GUARD) as f:
+            body = f.read()
+        seconds = int(re.search(r"signal\.alarm\((\d+)\)", body)[1])
+        self.assertLess(seconds, self.settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"])
+        stuck = body.replace(f"signal.alarm({seconds})", "signal.alarm(1)\n    import time; time.sleep(3); return 0")
+        self.assertEqual(self.run_hook(stuck), 2)
+
+    def test_every_name_for_github_is_denied(self):
+        with open(os.path.join(ROOT, "src", "ssh", ".ssh", "config")) as f:
+            blocks = re.split(r"^Host\s+", f.read(), flags=re.M)[1:]
+        names = {h for b in blocks if re.search(r"^\s*HostName\s+github\.com\s*$", b, re.M | re.I) for h in b.splitlines()[0].split()}
+        self.assertTrue(names)
+        for name in {"github", "git@", *names}:
+            with self.subTest(name=name):
+                self.assertIn(f"Bash(git push *{name}*)", self.deny)
+
+    def test_the_live_git_config_and_hooks_are_denied(self):
+        # a forge commit isn't signed, so these files are all that scan and name it
+        for path in ("~/src/iamnande/dotfiles/src/git/**", "~/.claude/hooks/**", "~/.config/forgejo/**"):
+            with self.subTest(path=path):
+                self.assertIn(f"Edit({path})", self.deny)
+
+    def test_where_the_forge_is_stays_out_of_this_repo(self):
+        with open(GUARD + ".json") as f:
+            for text in (f.read(), json.dumps(self.settings)):
+                self.assertNotRegex(text, r"https?://")
 
 
 if __name__ == "__main__":

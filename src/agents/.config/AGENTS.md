@@ -39,10 +39,16 @@ tighten these rules, and `MUST NOT` loosen them.
 
 ## gates
 
-- agents `MUST NOT` commit, push, open or merge PRs, delete branches, or change
-  where a remote points. hand me the command
-- the one exception: in a state repo, an agent `MAY` commit its own changes
-  under its agent paths (rfc 0002 §2.7)
+- agents `MUST NOT` delete branches or change where a remote points, anywhere.
+  hand me the command
+- agents `MUST NOT` commit, push, or open or merge PRs, outside the two places
+  below. hand me the command
+- in a state repo, an agent `MAY` commit its own changes under its agent paths
+  (rfc 0002 §2.7)
+- in its own clones of my private forge, an agent `MAY` commit, rebase, push,
+  and open and merge PRs (rfc 0004 §2.1). each commit there `MUST` pass the
+  secret scan. publishing any of it to github is mine, and agents `MUST NOT`
+  write there through a login, a browser, a connector or anything else
 - a change for me to commit `MUST` stop at one green, commit-sized diff, left
   unstaged, with a few lines on what changed, why, and which files go in which
   commit

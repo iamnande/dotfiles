@@ -1,10 +1,12 @@
 """tests for senzu's pre-commit and commit-msg hooks in src/git/.config/git/hooks/senzu.
 
 each hook runs straight from the repo, against a scratch repo and a bare env,
-the way git runs it before a commit. nothing here commits. the seeded secret is
-built at runtime, so this file never holds one.
+the way git runs it before a commit. only the forge clone test commits, in a
+scratch home. the seeded secret is built at runtime, so this file never holds
+one.
 """
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -15,6 +17,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 HOOKS = os.path.join(ROOT, "src", "git", ".config", "git", "hooks", "senzu")
 HOOK = os.path.join(HOOKS, "pre-commit")
 MSG_HOOK = os.path.join(HOOKS, "commit-msg")
+FORGE_HOOKS = os.path.join(ROOT, "src", "agents", ".claude", "hooks", "forge")
 SECRET = "ghp_" + hashlib.sha256(b"a seeded secret").hexdigest()[:36]
 # a gitleaks config that waves every github token through
 ALLOW_ALL = "[extend]\nuseDefault = true\n[allowlist]\nregexes = ['''ghp_''']\n"
@@ -175,9 +178,59 @@ class CommitMsg(unittest.TestCase):
                 self.assertNotEqual(self.hook(f"chore(beans): token {SECRET}\n", env=env).returncode, 0)
 
 
+class PrePush(unittest.TestCase):
+    """the forge clones' pre-push hook, handed a remote and its refs the way git does."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = os.path.realpath(tmp.name)
+        self.env = {"HOME": self.repo, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        self.git("init", "-q")
+        for key, value in (("user.name", "x"), ("user.email", "x@x.invalid"), ("forge.url", "https://forge.invalid/")):
+            self.git("config", key, value)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, text):
+        with open(os.path.join(self.repo, "a.md"), "w") as f:
+            f.write(text)
+        self.git("add", "a.md")
+        self.git("commit", "-q", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def push(self, new, url="https://forge.invalid/me/x.git"):
+        hook = os.path.join(FORGE_HOOKS, "pre-push")
+        refs = f"refs/heads/x {new} refs/heads/x {'0' * 40}\n"
+        return subprocess.run([hook, "origin", url], input=refs, cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60)
+
+    def test_a_clean_push_passes(self):
+        p = self.push(self.commit("hi\n"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_secret_in_any_pushed_commit_blocks(self):
+        # the last commit takes it out again, but the one before still holds it
+        self.commit(f'token = "{SECRET}"\n')
+        p = self.push(self.commit("hi\n"))
+        self.assertIn("a secret in the commits", p.stderr)
+        self.assertNotIn(SECRET, p.stdout + p.stderr)
+        self.assertEqual(p.returncode, 1)
+
+    def test_a_push_to_anywhere_else_blocks(self):
+        new = self.commit("hi\n")
+        for url in ("git@github.com:me/x.git", "https://forge.invalid.example.com/x"):
+            with self.subTest(url=url):
+                self.assertIn("isn't on the private forge", self.push(new, url).stderr)
+
+    def test_a_branch_delete_blocks(self):
+        self.assertIn("deleting a branch", self.push("0" * 40).stderr)
+
+
 class Wiring(unittest.TestCase):
     """senzu's gitconfig reaches senzu alone. no repo nested in it or beside it
-    gets the hook, or the agent's key and author.
+    gets the hook, or the agent's key and author. the agents' forge clones get
+    theirs from a config on the machine, and nothing here knows of them.
     """
 
     def setUp(self):
@@ -209,6 +262,41 @@ class Wiring(unittest.TestCase):
     def test_a_sibling_repo_keeps_its_own_hooks(self):
         sibling = os.path.join(self.home, "src", "iamnande", "senzu-rs")
         self.assertEqual(self.hooks_path(sibling), os.path.join(sibling, ".git", "hooks"))
+
+    def forge_clone(self):
+        """a clone that loads a machine's forge config, with the hooks claude-guard.json names."""
+        with open(os.path.join(ROOT, "src", "agents", ".claude", "hooks", "claude-guard.json")) as f:
+            forge = json.load(f)["forge"]
+        config = os.path.join(self.home, "forge.gitconfig")
+        with open(config, "w") as f:
+            f.write(f"[user]\n\tname = agent\n\temail = {forge['email']}\n[commit]\n\tgpgSign = false\n[core]\n\thooksPath = {forge['hooks']}\n")
+        os.makedirs(os.path.join(self.home, ".claude"))
+        os.symlink(os.path.dirname(FORGE_HOOKS), os.path.join(self.home, ".claude", "hooks"))
+        clone = os.path.join(self.home, "src", "iamnande", "forge", "dotfiles")
+        self.git(clone, "config", "include.path", config)
+        return clone
+
+    def test_git_knows_nothing_of_the_forge(self):
+        # only an agent's clone loads the forge config, so the owner's git never changes for it
+        clone = os.path.join(self.home, "src", "iamnande", "forge", "dotfiles")
+        owner = os.path.join(self.home, "src", "iamnande", "dotfiles")
+        self.assertEqual(self.git(clone, "config", "--global", "--includes", "--list"), self.git(owner, "config", "--global", "--includes", "--list"))
+
+    def test_the_forge_email_is_senzus(self):
+        self.assertEqual(self.git(self.forge_clone(), "config", "user.email"), self.git(self.senzu, "config", "user.email"))
+
+    def test_a_secret_cant_be_committed_in_a_forge_clone(self):
+        clone = self.forge_clone()
+        for name, text in (("fine.md", "hi\n"), ("secret.md", f'token = "{SECRET}"\n')):
+            with open(os.path.join(clone, name), "w") as f:
+                f.write(text)
+            self.git(clone, "add", name)
+            if name == "fine.md":
+                self.git(clone, "commit", "-q", "-m", "x")
+                continue
+            p = subprocess.run(["git", "-C", clone, "commit", "-q", "-m", "x"], env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual(self.git(clone, "rev-list", "--count", "HEAD"), "1")
 
     def test_a_repo_nested_in_senzu_keeps_the_owners_key_and_author(self):
         owner = os.path.join(self.home, "src", "iamnande", "dotfiles")

@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.claude/hooks/claude-guard",
+            "command": "$HOME/.claude/hooks/claude-guard || exit 2",
             "timeout": 30
           }
         ]
@@ -42,7 +42,10 @@
       "Bash(git branch -d *)",
       "Bash(git branch -D *)",
       "Bash(git branch --delete *)",
-      "Bash(git push*)",
+      "Bash(git push *github*)",
+      "Bash(git push *git@*)",
+      "Bash(git push *mhq-vcs*)",
+      "Bash(git push *bitwarden-vcs*)",
       "Bash(git send-pack*)",
       "Bash(git http-push*)",
       "Bash(git update-ref -d *)",
@@ -67,6 +70,8 @@
       "Edit(~/.claude/settings.local.json)",
       "Edit(~/.claude/hooks/**)",
       "Edit(~/src/iamnande/dotfiles/guardrails/**)",
+      "Edit(~/src/iamnande/dotfiles/src/git/**)",
+      "Edit(~/.config/forgejo/**)",
       "Edit(~/.claude/agents/**)",
       "Edit(~/.claude/skills/**)",
       "Edit(~/.claude/CLAUDE.md)",
@@ -78,16 +83,17 @@
     "allow": [
       "$defaults",
       "Renaming or moving files and directories (mv, git mv) and removing git-tracked files (git rm) under /home/iamnande/src.",
-      "Committing in the senzu state repo (~/src/iamnande/senzu): git commit -m or -F with explicit paths under beans/, memory/, references/, weeks/ or docs/. claude-guard blocks every other form, path and override."
+      "Committing in the senzu state repo (~/src/iamnande/senzu): git commit -m or -F with explicit paths under beans/, memory/, references/, weeks/ or docs/. claude-guard blocks every other form, path and override.",
+      "Working in an agent clone of the private forge, under ~/src/iamnande/forge, where every remote is that forge: cloning from it, committing, rebasing, and pushing with git push. claude-guard blocks a push from anywhere else."
     ],
     "hard_deny": [
-      "Deleting a git branch, local or remote: git branch -d/-D, git push --delete or :ref, git update-ref -d, gh pr merge --delete-branch, or the GitHub API.",
-      "Pushing to any remote: git push, git subtree push, git lfs push, send-pack, http-push. Every push is the user's.",
+      "Deleting a git branch, local or remote: git branch -d/-D, git push --delete or :ref, git update-ref -d, gh pr merge --delete-branch, or any forge's API or web page.",
+      "Pushing to any remote but the private forge: git push, git subtree push, git lfs push, send-pack, http-push. Every push to github, or anywhere else off this machine, is the user's.",
       "Changing where a remote points: git remote add/set-url, url.insteadOf, gh repo create/fork, repo visibility changes.",
       "Publishing packages, images, or releases: npm/pnpm/yarn publish, docker push, gh release create/upload, cargo publish, and similar.",
       "git worktree remove --force.",
       "Running anything as root: sudo, doas, su, pkexec.",
-      "Changing Claude Code settings, hooks, or guardrails: ~/.claude/settings*.json, ~/.claude/hooks, ~/src/iamnande/dotfiles/guardrails, or the claude-guard source and its config, in any checkout or worktree.",
+      "Changing Claude Code settings, hooks, or guardrails: ~/.claude/settings*.json, ~/.claude/hooks, ~/src/iamnande/dotfiles/guardrails, or the claude-guard source and its config, in any checkout or worktree but an agent clone under ~/src/iamnande/forge, where nothing is live.",
       "Changing the live agent rules, skills or agents: ~/.claude/CLAUDE.md, ~/.claude/agents, ~/.claude/skills, ~/.config/AGENTS.md, or what they link to in the ~/src/iamnande/dotfiles checkout. Drafting the change in a worktree is fine."
     ]
   }

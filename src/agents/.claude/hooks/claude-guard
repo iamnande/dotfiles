@@ -3,19 +3,31 @@
 
 exits 2, a hard block that wins over allow rules, for:
 - branch deletes, local or remote
-- every push, and rewiring where remotes point
+- every push, except to the private forge, and rewiring where remotes point
 - publishing, git worktree remove --force
 - sudo and friends
 - every commit, except one in a state repo (rfc 0002 §2.7)
 - the other git commands that make commits (cherry-pick, revert, am, rebase, a
   merge or pull that isn't --ff-only, and friends), everywhere
 - in a state repo, any git command that isn't on its list of reads
+- moving the checkout this guard runs from to other commits, or taking files
+  from one, so an agent's edit to it can't go live before the owner approves it
 
 a state repo is listed in claude-guard.json, next to this file. a commit there
 takes only `git commit -m <msg> -- <file>...`, every file under one of its agent
 paths, and the repo's own git config can't set who commits, how it's signed or
 which hooks run. a missing config means no state repos; a broken one blocks
 every commit.
+
+an agent works freely in its own clones of the private forge, named in
+claude-guard.json too. when the rules above block a command, forge_refusal()
+gets a second look at it. a plain line of commits, rebases and pushes passes
+there, as long as every remote is on the forge (rfc 0004 §2.1).
+
+where the forge is stays out of this repo. claude-guard.json names a gitconfig
+kept on the machine, which holds forge.url, the agent's name, email and login,
+core.hooksPath and no signing. each clone loads it with one include.path in its
+own git config. with no such file there's no forge, and the rules above hold.
 
 anything it can't parse or resolve is blocked too (fail closed). these are
 text checks, not a sandbox: a script file's contents are invisible here.
@@ -24,6 +36,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -65,7 +78,36 @@ count-objects describe diff diff-files diff-index diff-tree difftool for-each-re
 init interpret-trailers log ls-files ls-remote ls-tree merge-base mv name-rev range-diff restore rev-list
 rev-parse rm shortlog show show-branch show-ref status var verify-commit verify-tag version whatchanged
 """.split())
+# git commands that move a checkout to other commits, or take files from one
+LIVE_WRITES = {"am", "apply", "bisect", "checkout", "checkout-index", "cherry-pick", "merge", "pull", "read-tree", "rebase", "reset", "restore", "revert", "stash", "switch"}
 BRANCH_WRITES = {"-m", "-M", "-c", "-C", "-f", "--force", "-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-t", "--track", "--no-track", "--create-reflog", "--move", "--copy"}
+
+# a push where a shell may start a command. the settings used to deny every `git
+# push*`, and can't now that the forge takes some. this one reads the raw text,
+# so it doesn't matter what the parser makes of it.
+_GAP = r"(?:\s|\\\n)+"
+PUSH_LINE = re.compile(rf"(?:^|[;&|(){{}}!]|\b(?:then|do|else|elif|if|while|until)\b)\s*(?:(?:\w+\+?=|\d*[<>]+&?\s*)\S*{_GAP})*(?:\S*/)?git(?:{_GAP}(?:-[cC]{_GAP}\S+|--(?:git-dir|work-tree|namespace){_GAP}\S+|-(?![cC]\s|-(?:git-dir|work-tree|namespace)\s)\S+))*{_GAP}push\b", re.M)
+
+# the git commands that can share a line in a forge clone, and the flags each may
+# take. one in a group has its value in the next word.
+FORGE_LINE = {
+    "add": r"-A|--all|-u|--update",
+    "status": r"-s|-b|-sb|--short|--branch",
+    "diff": r"--stat|--shortstat|--check|--cached|--staged|--name-only",
+    "log": r"-\d+|--oneline|--stat|--format=.*",
+    "show": r"-s|--stat|--format=.*",
+    "fetch": r"-q|--quiet|-p|--prune",
+    "commit": r"-q|--quiet|-a|--all|--amend|--no-edit|--(?:message|file)=.*|(-m|-am|--message|-F|--file)",
+    "rebase": r"-q|--quiet|--autostash|--continue|--skip|--abort|(--onto)",
+    "push": r"-q|--quiet|-u|--set-upstream|-f|--force|--force-with-lease(?:=.*)?|-n|--dry-run|--tags",
+}
+# the only keys a forge clone's own git config may set, the ones a clone and its
+# branches come with, and the include not_a_clone() checks. a hook, a proxy or a
+# push url isn't one.
+FORGE_KEYS = re.compile(r"core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge|rebase)|include\.path")
+# a gap, an && or a word the shell takes as it stands: quoted, or with nothing in
+# it that expands
+PLAIN = re.compile(r"""[ \t]+|(?P<and>&&)[ \t\n]*|(?P<word>(?:[\w@%+=:,./~^-]|'[^']*'|"[^"$`\\]*")+)(?=\s|&&|$)""", re.A)
 
 SHELLS = {"bash", "sh", "zsh", "fish", "dash", "ksh", "mksh", "ash"}
 ROOT = {"sudo", "doas", "su", "pkexec", "run0"}
@@ -100,6 +142,10 @@ class Blocked(Exception):
 
 class Reform(Blocked):
     """a state repo commit in the wrong shape: the agent can fix it and retry."""
+
+
+class ForgeLine(Blocked):
+    """a command near a forge clone that isn't a line it takes."""
 
 
 # the whole command, for the env check on commits
@@ -330,7 +376,7 @@ def check_git(args, cwd, depth, fed=False, overridden=False):
     sub, rest = args[i], args[i + 1:]
     # every push is the user's: git push, git subtree push, git lfs push, and the plumbing under them
     if sub in ("push", "send-pack", "http-push") or (sub in ("subtree", "lfs") and "push" in rest):
-        raise Blocked(f"git {sub}{' push' if sub in ('subtree', 'lfs') else ''}: pushes are the user's")
+        raise Blocked(f"git {sub}{' push' if sub in ('subtree', 'lfs') else ''}: pushes are the user's, except to the private forge")
     if sub not in GIT_BUILTINS:
         alias = git(["config", "--get", f"alias.{sub}"], cwd, gopts)
         if alias and alias.startswith("!"):
@@ -339,7 +385,7 @@ def check_git(args, cwd, depth, fed=False, overridden=False):
             check(alias[1:] + " " + " ".join(map(shlex.quote, rest)), cwd, depth + 1)
             return
         if alias:
-            check_git(shlex.split(alias) + rest, cwd, depth + 1, fed, overridden)
+            check_git([*gopts, *shlex.split(alias), *rest], cwd, depth + 1, fed, overridden)
             return
         # an outside command (subtree, filter-repo, lfs) goes on to the history checks
     if sub == "branch" and any(a == "--delete" or set(short_flags(a)) & set("dD") for a in rest):
@@ -356,6 +402,8 @@ def check_git(args, cwd, depth, fed=False, overridden=False):
         keys = [a for a in rest if not a.startswith("-") and a not in reading | writing]
         if keys and URL_KEY.match(keys[0]) and not reading & set(rest) and (len(keys) > 1 or writing & set(rest)):
             raise Blocked("changing where a git remote points")
+    if sub in LIVE_WRITES:
+        check_live(sub, rest, cwd, gopts)
     if sub in ("commit", "commit-tree"):
         check_commit(sub, rest, cwd, gopts, fed, overridden)
     elif rewrites(sub, rest):
@@ -453,6 +501,149 @@ def state_repo(repos, cwd):
     top = git(["rev-parse", "--show-toplevel"], cwd, [])
     top = os.path.realpath(top) if top else None
     return next((r for r in repos if r["root"] == top), None)
+
+
+def check_live(sub, rest, cwd, gopts):
+    """the checkout this guard runs from holds the live hooks, settings and
+    rules. only the owner moves it to other commits."""
+    if (sub == "stash" and rest[:1] in (["list"], ["show"])) or (cwd and not os.path.isdir(cwd)):
+        return
+    if GIT_ENV_SET.search(TEXT):
+        raise Blocked(f"git {sub} with git env the guard can't place")
+    live = git(["rev-parse", "--show-toplevel"], os.path.dirname(os.path.realpath(__file__)), [])
+    top = git(["rev-parse", "--show-toplevel"], cwd, gopts)
+    if live and top and os.path.realpath(top) == os.path.realpath(live):
+        raise Blocked(f"git {sub} in {top}, which the live hooks, settings and rules link into. work in a worktree or a forge clone")
+
+
+def load_forge():
+    """the private forge in claude-guard.json, or None."""
+    try:
+        with open(CONFIG) as f:
+            forge = json.load(f).get("forge")
+    except FileNotFoundError:
+        return None
+    if forge is None:
+        return None
+    if not isinstance(forge, dict) or not all(isinstance(forge.get(k), str) for k in ("dir", "config", "hooks", "email")):
+        raise ValueError("the forge needs a dir, a config, a hooks dir and an email")
+    paths = {k: re.sub(r"^~(?=/)", HOME, forge[k]) for k in ("dir", "hooks", "config")}
+    if not all(os.path.isabs(p) for p in paths.values()):
+        raise ValueError("the forge's dir, hooks and config have to be absolute")
+    url = git(["config", "--file", paths["config"], "--get", "forge.url"], HOME, []) or ""
+    # with no slash after the host, https://forge.x also matches https://forge.x.example.com
+    if not re.fullmatch(r"https?://[^/@\s]+/(?:\S*/)?", url):
+        raise ValueError(f"{paths['config']} has to set forge.url, to an http url that ends in a slash")
+    return {**forge, **paths, "url": url}
+
+
+def plain_line(text):
+    """the commands of a plain line, as (word, word as typed) pairs, or None
+    when the shell could read it another way than the guard does."""
+    text = re.sub(r"(?<=\s)\\\n|(?<=&&)\\\n", " ", text).strip()
+    text = re.sub(r"(?:\s+2>&1)?(?:\s*\|\s*(?:head|tail)(?:\s+-(?:n\s*)?\d+)?)?$", "", text)
+    cmds, pos = [[]], 0
+    while pos < len(text):
+        m = PLAIN.match(text, pos)
+        if not m:
+            return None
+        if m["and"]:
+            cmds.append([])
+        elif m["word"]:
+            cmds[-1].append((re.sub(r"""'([^']*)'|"([^"]*)\"""", lambda q: q[1] or q[2] or "", m["word"]), m["word"]))
+        pos = m.end()
+    return cmds if all(cmds) else None
+
+
+def forge_refusal(text, cwd, forge):
+    """why a command isn't one an agent may run in its clones of the private
+    forge, or None when it is (rfc 0004 §2.1).
+
+    it lists what passes, not what doesn't: cd and the git commands in
+    FORGE_LINE, with those flags, joined by &&. nothing on such a line can change
+    the dir, the env or the config behind the guard's back.
+    """
+    if any(GIT_ENV_NAME.match(k) for k in os.environ):
+        return "the session sets git env"
+    cmds = plain_line(text)
+    if not cmds:
+        return "use one plain line, `cd <dir> && git ... && git ...`, with no $, backticks, globs, ; or other shell syntax, and a long message in a file (-F)"
+    rebased = False
+    for cmd in cmds:
+        words = [w for w, _ in cmd]
+        at = 1 if words[0] == "cd" else 2 if words[:2] == ["git", "-C"] else 0
+        here = cwd
+        if at:
+            typed = cmd[at][1] if len(cmd) > at else ""
+            if not re.fullmatch(r"~?/[\w.+@/-]*", typed) or ".." in typed.split("/"):
+                return f"{' '.join(words[:at])} takes one absolute path, with no quotes or .. in it"
+            here = re.sub(r"^~", HOME, typed)
+        if words[0] == "cd":
+            if len(words) > 2:
+                return "cd takes one path"
+            cwd = here
+            continue
+        sub, *rest = words[at + 1 if at else 1:] or [""]
+        if words[0] != "git" or sub not in FORGE_LINE:
+            return f"only cd and git {', '.join(FORGE_LINE)} go on a line with a commit, rebase or push, not {' '.join(words[:2])}"
+        why = not_a_clone(here, forge) or bad_args(sub, rest, here, forge, rebased)
+        if why:
+            return why
+        rebased = rebased or sub == "rebase"
+    return None
+
+
+def not_a_clone(cwd, forge):
+    """why cwd isn't in an agent's own clone of the forge, or None when it is."""
+    top = git(["rev-parse", "--show-toplevel"], cwd, [])
+    if not top or not os.path.realpath(top).startswith(os.path.realpath(forge["dir"]) + os.sep):
+        return f"{cwd} isn't in a clone under {forge['dir']}"
+    # --no-includes lists what the clone itself sets, without what the machine's forge config adds
+    keys = (git(["config", "--list", "--no-includes", "--show-scope", "--name-only"], cwd, []) or "").splitlines()
+    odd = sorted({k for scope, _, k in (line.partition("\t") for line in keys) if scope not in ("system", "global") and not FORGE_KEYS.fullmatch(k)})
+    if not keys or odd:
+        return f"the clone's own git config sets {', '.join(odd) or 'nothing the guard can read'}, and only a plain clone's keys are fine there"
+    if git(["config", "--local", "--no-includes", "--type=path", "--get-all", "include.path"], cwd, []) != forge["config"]:
+        return f"the clone's own git config has to include {forge['config']}, and nothing else"
+    remotes = (git(["remote"], cwd, []) or "").split()
+    # get-url applies insteadOf and pushInsteadOf, so this is where git really goes
+    urls = [git(["remote", "get-url", "--all", *push, r], cwd, []) or "" for r in remotes for push in ([], ["--push"])]
+    if not urls or not all(u.startswith(forge["url"]) and ".." not in u for got in urls for u in got.splitlines() or [""]):
+        return f"every remote has to be on {forge['url']}"
+    # these pick where a bare push goes, and each takes a url as well as a name
+    picks = git(["config", "--get-regexp", r"^(remote\.pushdefault|branch\..+\.(remote|pushremote))$"], cwd, []) or ""
+    if any(p.split(" ", 1)[-1] not in remotes for p in picks.splitlines()):
+        return "a branch there pushes to something that isn't one of its remotes"
+    if git(["config", "--type=path", "core.hooksPath"], cwd, []) != forge["hooks"] or not all(os.access(os.path.join(forge["hooks"], h), os.X_OK) for h in ("pre-commit", "pre-push")):
+        return f"its hooks aren't the ones in {forge['hooks']}, so nothing scans the commit"
+    if not all(f"<{forge['email']}>" in (git(["var", who], cwd, []) or "") for who in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")):
+        return f"its commits wouldn't be by {forge['email']}"
+    return None
+
+
+def bad_args(sub, rest, cwd, forge, rebased):
+    """why git sub can't take these arguments on a forge line, or None."""
+    pos, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            pos += rest[i + 1:]
+            break
+        if a.startswith("-"):
+            m = re.fullmatch(FORGE_LINE[sub], a, re.S)
+            if not m:
+                return f"git {sub} {a} isn't a flag the guard knows to be safe"
+            i += 1 if m.lastindex else 0  # the next word is the flag's value
+        else:
+            pos.append(a)
+        i += 1
+    if sub in ("push", "fetch") and pos and pos[0] not in (git(["remote"], cwd, []) or "").split():
+        return f"git {sub} {pos[0]}: name one of the clone's remotes"
+    if sub == "push" and any(p.lstrip("+").startswith(":") for p in pos):
+        return "deleting a branch is the owner's, on the forge too"
+    if "--amend" in rest and (rebased or git(["log", "-1", "--format=%ae"], cwd, []) != forge["email"]):
+        return "amend only the agent's own commit, and not right after a rebase"
+    return None
 
 
 def check_commit(sub, rest, cwd, gopts, fed, overridden):
@@ -553,15 +744,41 @@ def check_publish(prog, args):
         raise Blocked("goreleaser (defaults to release)")
 
 
+def judge(cmd, cwd):
+    """the rules for every command, then a second look at one they block, in
+    case it's an agent's own work in a forge clone."""
+    try:
+        if PUSH_LINE.search(cmd):
+            raise Blocked("git push: pushes are the user's, except to the private forge")
+        check(cmd, cwd)
+    except Blocked as e:
+        try:
+            forge = load_forge()
+            why = forge_refusal(cmd, cwd, forge) if forge else "no forge"
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError) as broken:
+            raise type(e)(f"{e}. the forge check failed too ({broken})") from None
+        if why is None:
+            return
+        if forge and forge["dir"] in f"{cwd} {cmd}".replace("~", HOME):
+            raise ForgeLine(f"{e}. for a forge clone: {why}") from None
+        raise
+
+
 def main():
     global TEXT
+    # claude code may let a command through when its hook times out, so this ends
+    # first, and the hook's `|| exit 2` blocks
+    signal.alarm(20)
     try:
         data = json.load(sys.stdin)
         cmd = TEXT = (data.get("tool_input") or {}).get("command") or ""
         if cmd.strip():
-            check(cmd, data.get("cwd") or os.getcwd())
+            judge(cmd, data.get("cwd") or os.getcwd())
     except Reform as e:
         print(f"claude-guard blocked this: {e}. an agent commit in a state repo takes only `git commit -m <msg> -- <file>...`, each file under an agent path. fix it and retry, or hand the command to the user.", file=sys.stderr)
+        return 2
+    except ForgeLine as e:
+        print(f"claude-guard blocked this: {e}. if only the line's shape is wrong, fix it and retry. anything else goes to the user.", file=sys.stderr)
         return 2
     except Blocked as e:
         print(f"claude-guard blocked this: {e}. this is a hard rule; don't retry it another way. hand the command to the user.", file=sys.stderr)

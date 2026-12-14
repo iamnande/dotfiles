@@ -1,0 +1,33 @@
+#!/bin/sh
+# the last check before anything leaves an agent's forge clone (rfc 0004 §2.1).
+# claude-guard reads a command before it runs. this runs during the push, so it
+# sees where the push really goes and every commit in it. a rebase that stopped
+# on a conflict makes commits pre-commit never sees, so they're scanned here.
+#
+# git hands the hook the remote's name and url, then a line on stdin per ref: the
+# local ref, its commit, the remote ref and its commit. all zeros is a delete.
+stop() {
+	echo "pre-push: $1" >&2
+	exit 1
+}
+
+forge=$(git config --get forge.url) || stop "no forge.url in the git config"
+case $2 in
+"$forge"*) ;;
+*) stop "$2 isn't on the private forge" ;;
+esac
+command -v gitleaks >/dev/null || stop "gitleaks isn't installed, so this push can't be scanned"
+[ ! -e .gitleaksignore ] || stop "a .gitleaksignore at the repo root would wave secrets through, so the owner decides on it"
+
+# the default rules, always, as in pre-commit
+unset GITLEAKS_CONFIG
+GITLEAKS_CONFIG_TOML=$(printf '[extend]\nuseDefault = true\n')
+export GITLEAKS_CONFIG_TOML
+while read -r _ new _ _; do
+	case $new in
+	*[!0]*) ;;
+	*) stop "deleting a branch is the owner's" ;;
+	esac
+	gitleaks git --log-opts="$new --not --remotes=$1" --redact --no-banner --log-level warn --verbose --ignore-gitleaks-allow . </dev/null ||
+		stop "a secret in the commits, or a scan that couldn't run"
+done
