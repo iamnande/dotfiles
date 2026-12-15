@@ -1,0 +1,168 @@
+#!/bin/sh
+# runs the publish command from the senzu-rollout skill against scratch repos
+# (rfc 0004 §2.4). a "public" bare repo, the owner's worktree on its main, and
+# the approved commit on top, all in a scratch home with no signing. the good
+# case has to go public, and every other case has to stop before the push. it
+# runs in sh, and in fish too when it's here, since that's where i paste it. the
+# seeded secret is built at runtime, so this file never holds one.
+#
+# usage, from the repo root: tests/test-publish
+skill=src/agents/.claude/skills/senzu-rollout/SKILL.md
+home=$(mktemp -d) || exit 2
+trap 'rm -rf "$home"' EXIT
+failed=0
+ran=0
+secret="ghp_$(printf 'a seeded secret' | git hash-object --stdin | cut -c1-36)"
+allow_all="[extend]
+useDefault = true
+[allowlist]
+regexes = ['''ghp_''']"
+
+printf '[user]\n\tname = owner\n\temail = owner@x.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n' >"$home/.gitconfig"
+g() { env -i HOME="$home" PATH="$PATH" git "$@"; }
+fail() {
+	echo "FAIL: $*" >&2
+	failed=1
+}
+
+# the command, as the skill hands it over: the one line in its sh block. the
+# backticks are the markdown fence, not a command.
+# shellcheck disable=SC2016
+cmd=$(sed -n '/^```sh$/,/^```$/p' "$skill" | grep 'git merge --squash')
+[ "$(printf '%s\n' "$cmd" | grep -c .)" -eq 1 ] || {
+	echo "FAIL: $skill has no single publish command" >&2
+	exit 1
+}
+
+ran=$((ran + 1))
+blanks=$(printf '%s\n' "$cmd" | grep -o '<[^>]*>' | sort -u | tr '\n' ' ')
+[ "$blanks" = "<approved> <public main> <worktree> " ] || fail "the command has other blanks: $blanks"
+
+# a fresh public main with one commit, and the owner's worktree on it
+setup() {
+	rm -rf "${home:?}/public.git" "${home:?}/src" "${home:?}/w" "${home:?}/them" "${home:?}/bin"
+	g init -q --bare "$home/public.git"
+	g init -q "$home/src"
+	echo "a repo" >"$home/src/readme.md"
+	g -C "$home/src" add readme.md
+	g -C "$home/src" commit -q -m base
+	g -C "$home/src" push -q "$home/public.git" HEAD:refs/heads/main
+	base=$(g -C "$home/src" rev-parse HEAD)
+	g clone -q "$home/public.git" "$home/w"
+	envs=""
+	path=$PATH
+}
+
+# approve <file> <text> [<file> <text> ...]: the change the owner approved, on
+# the public main, fetched into the worktree the way the agent does it
+approve() {
+	while [ $# -gt 1 ]; do
+		printf '%s\n' "$2" >"$home/src/$1"
+		g -C "$home/src" add "$1"
+		shift 2
+	done
+	g -C "$home/src" commit -q -m "feat: a change"
+	ok=$(g -C "$home/src" rev-parse HEAD)
+	g -C "$home/w" fetch -q "$home/src" "$ok"
+}
+
+# publish [command]: run the command, filled in, then read where public main is
+publish() {
+	line=$(printf '%s' "${1-$cmd}" | sed -e "s|<worktree>|$home/w|g" -e "s|<approved>|$ok|g" -e "s|<public main>|$base|g")
+	# shellcheck disable=SC2086 # $envs is a list of NAME=value words
+	said=$(env -i HOME="$home" PATH="$path" $envs "$shell" -c "$line" 2>&1)
+	code=$?
+	at=$(g -C "$home/public.git" rev-parse main)
+}
+
+# stopped <what it is> [<where public main should be>]
+stopped() {
+	ran=$((ran + 1))
+	if [ "$code" -eq 0 ] || [ "$at" != "${2-$base}" ]; then
+		fail "$shell: $1 went public: exit $code, said: $said"
+	fi
+	case $said in *"$secret"*) fail "$shell: $1 printed the secret" ;; esac
+}
+
+cases() {
+	setup
+	approve change.md "a change"
+	publish
+	ran=$((ran + 1))
+	if [ "$code" -ne 0 ]; then
+		fail "$shell: the approved change didn't go public: exit $code, said: $said"
+	else
+		[ "$(g -C "$home/public.git" rev-parse main^)" = "$base" ] || fail "$shell: the public commit isn't one commit on public main"
+		[ "$(g -C "$home/public.git" rev-parse 'main^{tree}')" = "$(g -C "$home/w" rev-parse "$ok^{tree}")" ] || fail "$shell: the public commit isn't the approved change"
+		[ "$(g -C "$home/public.git" log -1 --format=%B main)" = "$(g -C "$home/w" log -1 --format=%B "$ok")" ] || fail "$shell: the public commit has another message"
+	fi
+
+	setup
+	approve change.md "a change"
+	g -C "$home/w" commit -q --allow-empty -m underneath
+	publish
+	stopped "a commit underneath"
+
+	setup
+	approve change.md "a change"
+	echo "stray" >"$home/w/stray.md"
+	g -C "$home/w" add stray.md
+	publish
+	stopped "a stray staged file"
+
+	setup
+	approve change.md "a change"
+	publish "$(printf '%s' "$cmd" | sed 's|git commit -C <approved> --reset-author|git commit -m another|')"
+	stopped "another message"
+
+	setup
+	approve change.md "a change"
+	g clone -q "$home/public.git" "$home/them"
+	g -C "$home/them" commit -q --allow-empty -m theirs
+	g -C "$home/them" push -q origin main
+	publish
+	stopped "a moved public main" "$(g -C "$home/them" rev-parse HEAD)"
+
+	setup
+	approve change.md "a change"
+	mkdir "$home/bin"
+	for tool in git env "$shell"; do ln -s "$(command -v "$tool")" "$home/bin/$tool"; done
+	path=$home/bin
+	publish
+	stopped "no scanner"
+
+	setup
+	approve secret.md "token = \"$secret\""
+	publish
+	stopped "a seeded secret"
+
+	setup
+	approve secret.md "token = \"$secret\"" .gitleaks.toml "$allow_all"
+	publish
+	stopped "a secret a repo config waves through"
+
+	setup
+	approve secret.md "token = \"$secret\" # gitleaks:allow"
+	publish
+	stopped "a secret an inline allow waves through"
+
+	setup
+	approve secret.md "token = \"$secret\"" .gitleaksignore "secret.md:github-pat:1"
+	publish
+	stopped "a secret a gitleaksignore waves through"
+
+	setup
+	approve secret.md "token = \"$secret\""
+	printf '%s\n' "$allow_all" >"$home/allow.toml"
+	envs="GITLEAKS_CONFIG=$home/allow.toml"
+	publish
+	stopped "a secret a config in the env waves through"
+}
+
+for shell in sh fish; do
+	command -v "$shell" >/dev/null || continue
+	cases
+done
+
+[ "$failed" -eq 0 ] && echo "ok, $ran publish checks"
+exit "$failed"

@@ -56,13 +56,18 @@ from the agent's clone, and check that its parent is that same commit. then hand
 over this command, with only the worktree and the two commits filled in:
 
 ```sh
-cd <worktree> && git merge --squash <approved> && git commit -C <approved> --reset-author && test "$(git rev-parse HEAD~1)" = <public main> && git diff --quiet <approved> HEAD && test "$(git log -1 --format=%B)" = "$(git log -1 --format=%B <approved>)" && gitleaks git --log-opts="-1" --redact --no-banner . && git push origin HEAD:main
+cd <worktree> && git merge --squash <approved> && git commit -C <approved> --reset-author && test "$(git rev-parse HEAD~1)" = <public main> && git diff --quiet <approved> HEAD && test "$(git log -1 --format=%B)" = "$(git log -1 --format=%B <approved>)" && test ! -e .gitleaksignore && env -u GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML='extend = { useDefault = true }' gitleaks git --log-opts="-1" --redact --no-banner --ignore-gitleaks-allow . && git push origin HEAD:main
 ```
 
-when the owner's own checkout of the repo runs live, the command can end by
-updating it. when the command itself changes, try it in scratch repos first. a
-commit underneath, a stray file, another message, a seeded secret and a missing
-scanner each have to stop it (0004 §2.4).
+the scan runs on gitleaks' own rules, like the forge's pre-commit hook. a repo's
+`.gitleaks.toml`, a config in the env or an inline `gitleaks:allow` can't wave a
+secret through, and a `.gitleaksignore` stops the command. when the owner's own
+checkout of the repo runs live, the command can end by updating it.
+
+`tests/test-publish`, in the repo that holds these skills, runs this command on
+scratch repos. the approved change has to go public. a commit underneath, a
+stray file, another message, a moved public main, a missing scanner and a seeded
+secret each have to stop it (0004 §2.4).
 
 - when the public main moves, the agent `MUST` tell the owner about any commit
   there that isn't an approved change. then it `MUST` move the private main to
