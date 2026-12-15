@@ -36,6 +36,9 @@ with the `delta` argument, skip to the delta section.
 - refine `MUST` rate the change low, medium, high or critical before it reviews,
   and say why. the owner confirms the level before the review runs, and `MAY`
   raise it (0002 §2.4.4).
+- on the private forge, with no rating from the owner, refine `MUST` run as high
+  without waiting. the bean says so, and the owner's approval confirms it (0004
+  §2.2).
 - a change that touches auth, secrets or trust `MUST` rate high or above, and
   the owner `MUST NOT` confirm it lower (0002 §2.4.4).
 - a change with no confirmed rating `MUST` count as high, and a risk factor the
@@ -45,8 +48,8 @@ with the `delta` argument, skip to the delta section.
   only the diff and the rfc sections it needs, and `MUST` return at most ten
   findings (0002 §2.4.4).
 
-ask for the level and the reviewer runs it brings in one go, so one yes covers
-both. log the level and who confirmed it, per PR.
+off the forge, ask for the level and the reviewer runs it brings in one go, so
+one yes covers both. log the level and who confirmed it, per PR.
 
 run each added scope as its own `senzu-reviewer` agent, which only has local
 read tools, and log which agent ran.
@@ -77,8 +80,8 @@ and this table is its default.
 
 ## security
 
-run the code security review as its own `senzu-reviewer` agent too, and log which
-agent ran. hand it the paths of the diff, the aligned threat model and the
+run the code security review as its own `senzu-reviewer` agent too, and log
+which agent ran. hand it the paths of the diff, the aligned threat model and the
 checklists, and nothing else.
 
 - refine `MUST` review the whole diff for security, and count a boundary it
@@ -102,8 +105,10 @@ checklists, and nothing else.
   `MUST` keep its report as written (0003 §2.3).
 - a run that didn't finish, or skipped a boundary the threat model names,
   `MUST NOT` count (0003 §2.3).
-- every security finding `MUST` get the owner's call before the handoff. the
-  agent `MUST NOT` make it (0003 §2.3).
+- every security finding `MUST` get the owner's call, and the agent `MUST NOT`
+  make it. off the forge, the call comes before the handoff (0003 §2.3).
+- on the private forge, the PR `MUST` show each finding, and the owner's
+  approval is their call on it (0004 §2.2, §2.3).
 
 ## findings
 
@@ -134,6 +139,7 @@ list, most severe first, with each bucket and what was done.
   that added the code (0001 §2.2).
 - in a state repo the owner `MUST` make the folds, since an agent can't rewrite
   history there (0002 §2.7).
+- on the private forge, the agent `MAY` make the folds itself (0004 §2.1).
 - a fix that changes behavior or a contract past its finding `MUST` stop for the
   owner (0002 §2.4.4).
 - the fixes `MUST` get one delta pass, which counts must fix only. a must fix
@@ -170,7 +176,7 @@ new head and the result.
 
 every must fix and may fix is fixed, the delta pass over the fixes is clean,
 every rfc rule has code and a check, and every security finding has the owner's
-call.
+call, or on the forge sits in the PR for it.
 
 ## handoff
 
@@ -181,7 +187,8 @@ call.
   that reaches, whether it fails closed, and `gap` if the threat model misses
   it. if none are crossed, say so (0003 §2.5).
 
-log the head refine exited on.
+log the head refine exited on. on the forge, the handoff goes in the PR's text
+with that head.
 
 ```markdown
 **phase complete: refine**
@@ -190,7 +197,8 @@ log the head refine exited on.
 - fixed: <each must fix and may fix, and the commit it folds into>
 - out of branch: <each one and its bean, or none>
 - falls away: <each one and why, or none>
-- security: <each finding and the owner's call, or the skip and why>
+- security: <each finding and the owner's call or the PR that holds it, or the
+  skip and why>
 - owasp ten: <a line each, or the draft that holds them>
 - boundaries: <a line each, or none crossed>
 - categories: <reviewed, skipped, and each tech stack with its checklist>

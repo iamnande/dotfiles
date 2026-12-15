@@ -18,9 +18,9 @@ fake data and no real accounts, tokens or keys, and it's deleted before execute.
 1. read the bean with `senzu show <slug>`. its file is `.path` in
    `senzu show <slug> --json`. `decisions`, `open` and `repos` are what the rfc
    builds on.
-2. if an rfc may already cover this work, ask the owner. if they confirm it does,
-   log the skip with which rfc and why it's current, write the stack, and hand
-   off to /senzu-execute.
+2. if an rfc may already cover this work, ask the owner. if they confirm it
+   does, log the skip with which rfc and why it's current, write the stack, and
+   hand off to /senzu-execute.
 
 - the phase `MAY` be skipped only when the owner confirms its output is current,
   and the bean `MUST` log the skip (0001 §2.2).
@@ -39,6 +39,9 @@ appends `-<repo>` to the dir. fetch first, then:
 git -C <repo> worktree add -b <branch_prefix><name> <worktrees>/<name> origin/<default-branch>
 ```
 
+a repo on the private forge is worked in the agent's own clone of it instead, on
+a branch of its own. that clone counts as the worktree.
+
 record each absolute path and branch in `repos`.
 
 ## where it lands
@@ -51,7 +54,8 @@ record each absolute path and branch in `repos`.
 the owning repo's template is its `rfcs/0000-template.md`, or the one that file
 links to. the base template is `templates/rfc.md`, next to this skill, and its
 rfc is `<slug>.rfc.md` beside the bean's file. `senzu show` lists it once it
-exists. record which one it is in `decisions`.
+exists. record which one it is in `decisions`. on the private forge, an rfc PR
+goes up like any other PR there.
 
 ## write
 
@@ -96,8 +100,8 @@ agent in for it.
   §2.2).
 - only the owner `MAY` skip the design security review, with a one-line reason
   from the problem statement. work that touches auth, secrets or trust
-  `MUST NOT` skip it, and a skip falls away when the work turns out to touch them
-  (0003 §2.1).
+  `MUST NOT` skip it, and a skip falls away when the work turns out to touch
+  them (0003 §2.1).
 - a boundary the threat model misses, one that fails open, and a threat with
   nothing done about it `MUST` each be a finding (0003 §2.3).
 - the bean log `MUST` hold the hash of each file a review read, and a line for
